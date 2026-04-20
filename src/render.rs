@@ -100,7 +100,7 @@ pub fn render_template(
     let mut content = tera.render(template, context)?;
 
     if hotreloading {
-        content.push_str("<script>(() => { const socket = new WebSocket('ws://localhost:2794', 'sorg'); socket.addEventListener('message', () => {location.reload();}); })();</script>",);
+        content.push_str("<script>(() => { const socket = new WebSocket('ws://localhost:2794'); socket.addEventListener('message', () => {location.reload();}); })();</script>",);
     }
 
     out_path.create_dir_all()?;

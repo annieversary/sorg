@@ -153,11 +153,6 @@ fn get_org_file_context(
     macros: Rc<Macros>,
     config: &Config,
 ) -> Result<Context> {
-    let sections = headline
-        .children(org)
-        .map(|h| h.title(org).raw.clone())
-        .collect::<Vec<_>>();
-
     let title = headline.title(org);
 
     let mut context = Context::new();
@@ -175,6 +170,11 @@ fn get_org_file_context(
     let new_org = Org::parse(&src);
     let doc = new_org.document();
     let first = doc.first_child(&new_org).unwrap();
+
+    let sections = first
+        .children(&new_org)
+        .map(|h| h.title(&new_org).raw.clone())
+        .collect::<Vec<_>>();
 
     let html = write_html(
         &first,
@@ -195,11 +195,11 @@ fn get_org_file_context(
     context.insert("content", &html);
     context.insert("sections", &sections);
 
-    let word_count = count_words_post(&first, org);
+    let word_count = count_words_post(&first, &new_org);
     context.insert("word_count", &word_count);
     context.insert("reading_time", &(word_count / 180).max(1));
 
-    let footnotes = get_footnotes(org, headline);
+    let footnotes = get_footnotes(&new_org, &first);
     context.insert("footnotes", &footnotes);
 
     Ok(context)

@@ -1,32 +1,26 @@
 use crossbeam_channel::{unbounded, Sender};
+use std::net::TcpListener;
 use std::thread;
-
-use websocket::{sync::Server, OwnedMessage};
+use tungstenite::{accept, Message};
 
 pub fn init_websockets() -> (thread::JoinHandle<()>, Sender<()>) {
     let (tx, rx) = unbounded::<()>();
 
     let thread = thread::spawn(move || {
-        let server = Server::bind("127.0.0.1:2794").unwrap();
+        let server = TcpListener::bind("127.0.0.1:2794").unwrap();
 
-        for request in server.filter_map(Result::ok) {
+        for stream in server.incoming().flatten() {
             let rx = rx.clone();
 
-            // spawn a new thread for each connection
-            // the thread just waits for rx, then closes the connection
             thread::spawn(move || {
-                if !request.protocols().contains(&"sorg".to_string()) {
-                    request.reject().unwrap();
-                    return;
-                }
-
-                let mut client = request.use_protocol("sorg").accept().unwrap();
+                let mut ws = match accept(stream) {
+                    Ok(ws) => ws,
+                    Err(_) => return,
+                };
 
                 let _ = rx.recv();
 
-                client
-                    .send_message(&OwnedMessage::Text("reload".to_string()))
-                    .unwrap();
+                let _ = ws.send(Message::Text("reload".into()));
             });
         }
     });
