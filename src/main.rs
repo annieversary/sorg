@@ -7,7 +7,13 @@ use folders::generate_folders;
 use macros::Macros;
 use notify_debouncer_mini::{new_debouncer, notify::*};
 use orgize::{Org, ParseConfig};
-use std::{path::Path, rc::Rc, time::Duration};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::mpsc,
+    time::Duration,
+};
 use vfs::{PhysicalFS, VfsPath};
 
 mod args;
@@ -55,7 +61,7 @@ fn main() -> Result<()> {
     let tera = make_tera(&config)?;
 
     match args.mode {
-        SorgMode::Run => build_files(&config, org, tera)?,
+        SorgMode::Run => { build_files(&config, org, tera)?; }
         SorgMode::Serve => {
             build_files(&config, org, tera)?;
 
@@ -65,14 +71,16 @@ fn main() -> Result<()> {
             server.serve().unwrap();
         }
         SorgMode::Watch => {
-            build_files(&config, org, tera)?;
+            let initial_org_files = build_files(&config, org, tera)?;
 
             let (_ws_thread, ws_tx) = hotreloading::init_websockets();
+
+            let (path_tx, path_rx) = mpsc::channel::<Vec<PathBuf>>();
 
             let a = args.clone();
             let mut watcher = new_debouncer(Duration::from_millis(100), move |res| match res {
                 Ok(_event) => {
-                    fn cycle(fs: &VfsPath, args: &Args) -> Result<()> {
+                    fn cycle(fs: &VfsPath, args: &Args) -> Result<Vec<PathBuf>> {
                         let source = fs
                             .join(args.file_name()?)?
                             .read_to_string()
@@ -87,15 +95,14 @@ fn main() -> Result<()> {
                         let config = Config::new(fs, args, &org)?;
                         let tera = make_tera(&config)?;
 
-                        build_files(&config, org, tera)?;
-
-                        Ok(())
+                        build_files(&config, org, tera)
                     }
-                    if let Err(err) = cycle(&fs, &a) {
-                        println!("Error occurred: {err}");
-                    } else {
-                        // tell websocket to reload
-                        ws_tx.send(()).unwrap();
+                    match cycle(&fs, &a) {
+                        Err(err) => println!("Error occurred: {err}"),
+                        Ok(new_paths) => {
+                            let _ = path_tx.send(new_paths);
+                            ws_tx.send(()).unwrap();
+                        }
                     }
                 }
                 Err(e) => println!("watch error: {:?}", e),
@@ -103,10 +110,36 @@ fn main() -> Result<()> {
 
             watcher
                 .watcher()
-                .watch(Path::new(&args.path), RecursiveMode::Recursive)?;
+                .watch(Path::new(&args.path), RecursiveMode::NonRecursive)?;
             watcher
                 .watcher()
                 .watch(&config.templates_folder, RecursiveMode::Recursive)?;
+            let root = args.root_folder();
+            for path in &initial_org_files {
+                let abs = root.join(path);
+                if let Err(e) = watcher.watcher().watch(&abs, RecursiveMode::NonRecursive) {
+                    println!("Warning: could not watch {}: {e}", abs.display());
+                }
+            }
+
+            std::thread::spawn(move || {
+                let root = args.root_folder();
+                let mut watched: HashSet<PathBuf> =
+                    initial_org_files.into_iter().map(|p| root.join(p)).collect();
+                while let Ok(new_paths) = path_rx.recv() {
+                    for path in new_paths {
+                        let abs = root.join(&path);
+                        if !watched.contains(&abs) {
+                            if let Err(e) =
+                                watcher.watcher().watch(&abs, RecursiveMode::NonRecursive)
+                            {
+                                println!("Warning: could not watch {}: {e}", abs.display());
+                            }
+                            watched.insert(abs);
+                        }
+                    }
+                }
+            });
 
             let server = file_serve::Server::new(&config.build_folder);
             println!("Serving at http://{}", server.addr());
@@ -121,7 +154,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn build_files(config: &Config, org: Org<'_>, mut tera: Tera) -> Result<()> {
+fn build_files(config: &Config, org: Org<'_>, mut tera: Tera) -> Result<Vec<std::path::PathBuf>> {
     let macros = Macros::parse(&org)?;
 
     let tree = Page::parse_index(
@@ -132,6 +165,8 @@ fn build_files(config: &Config, org: Org<'_>, mut tera: Tera) -> Result<()> {
         0,
         config.release,
     );
+
+    let org_file_paths = tree.collect_org_file_paths();
 
     if config.build_path.exists()? {
         config
@@ -159,5 +194,5 @@ fn build_files(config: &Config, org: Org<'_>, mut tera: Tera) -> Result<()> {
         println!("done");
     }
 
-    Ok(())
+    Ok(org_file_paths)
 }

@@ -32,6 +32,24 @@ impl<'a> std::fmt::Debug for Page<'a> {
 }
 
 impl<'a> Page<'a> {
+    pub fn collect_org_file_paths(&self) -> Vec<std::path::PathBuf> {
+        let mut paths = Vec::new();
+        self.collect_org_file_paths_inner(&mut paths);
+        paths
+    }
+
+    fn collect_org_file_paths_inner(&self, paths: &mut Vec<std::path::PathBuf>) {
+        match &self.page {
+            PageEnum::OrgFile { path } => paths.push(path.clone()),
+            PageEnum::Index { children } => {
+                for child in children.values() {
+                    child.collect_org_file_paths_inner(paths);
+                }
+            }
+            PageEnum::Post => {}
+        }
+    }
+
     pub fn parse_index(
         org: &'a Org<'a>,
         headline: Headline,
