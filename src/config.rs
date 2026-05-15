@@ -11,6 +11,7 @@ use crate::args::Args;
 pub struct Config {
     pub root_folder: PathBuf,
     pub build_folder: PathBuf,
+    pub static_folder: PathBuf,
     pub templates_folder: PathBuf,
 
     // vfs
@@ -37,6 +38,7 @@ impl Default for Config {
         Self {
             root_folder: Default::default(),
             build_folder: Default::default(),
+            static_folder: Default::default(),
             templates_folder: Default::default(),
 
             build_path: VfsPath::new(MemoryFS::new()),
@@ -94,6 +96,11 @@ impl Config {
             path.push(build);
             path
         };
+        let static_folder = {
+            let mut path = args.root_folder();
+            path.push(preamble.get("static").unwrap_or(&"static"));
+            path
+        };
 
         let templates = preamble.get("templates").unwrap_or(&"templates");
         let templates_path = fs.clone().join(templates)?;
@@ -112,6 +119,7 @@ impl Config {
             root_folder: args.root_folder(),
             templates_folder,
             build_folder,
+            static_folder,
 
             build_path: build_path.clone(),
             static_path: static_path.clone(),

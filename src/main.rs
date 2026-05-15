@@ -7,8 +7,10 @@ use folders::generate_folders;
 use macros::Macros;
 use notify_debouncer_mini::{new_debouncer, notify::*};
 use orgize::{Org, ParseConfig};
+use filetime::FileTime;
 use std::{
     collections::HashSet,
+    fs,
     path::{Path, PathBuf},
     rc::Rc,
     sync::mpsc,
@@ -175,9 +177,7 @@ fn build_files(config: &Config, org: Org<'_>, mut tera: Tera) -> Result<Vec<std:
             .with_context(|| "Couldn't clear build directory")?;
     }
 
-    config
-        .static_path
-        .copy_dir(&config.build_path)
+    copy_dir_preserve_times(&config.static_folder, &config.build_folder)
         .with_context(|| "Failed to copy static folder into build folder")?;
 
     tera.register_function("get_pages", tera::make_get_pages(&tree));
@@ -195,4 +195,25 @@ fn build_files(config: &Config, org: Org<'_>, mut tera: Tera) -> Result<Vec<std:
     }
 
     Ok(org_file_paths)
+}
+
+fn copy_dir_preserve_times(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if src_path.is_dir() {
+            copy_dir_preserve_times(&src_path, &dst_path)?;
+        } else {
+            fs::copy(&src_path, &dst_path)?;
+            let meta = fs::metadata(&src_path)?;
+            filetime::set_file_times(
+                &dst_path,
+                FileTime::from_last_access_time(&meta),
+                FileTime::from_last_modification_time(&meta),
+            )?;
+        }
+    }
+    Ok(())
 }
