@@ -3,11 +3,11 @@ use color_eyre::{
     eyre::{eyre, Context},
     Result,
 };
+use filetime::FileTime;
 use folders::generate_folders;
 use macros::Macros;
 use notify_debouncer_mini::{new_debouncer, notify::*};
 use orgize::{Org, ParseConfig};
-use filetime::FileTime;
 use std::{
     collections::HashSet,
     fs,
@@ -30,6 +30,7 @@ mod macros;
 mod page;
 mod render;
 mod rss;
+mod snapshot;
 mod tera;
 
 use crate::tera::make_tera;
@@ -63,9 +64,11 @@ fn main() -> Result<()> {
     let tera = make_tera(&config)?;
 
     match args.mode {
-        SorgMode::Run => { build_files(&config, org, tera)?; }
+        SorgMode::Run => {
+            build_files(&config, &source, org, tera)?;
+        }
         SorgMode::Serve => {
-            build_files(&config, org, tera)?;
+            build_files(&config, &source, org, tera)?;
 
             let server = file_serve::Server::new(&config.build_folder);
             println!("Serving at http://{}", server.addr());
@@ -73,7 +76,7 @@ fn main() -> Result<()> {
             server.serve().unwrap();
         }
         SorgMode::Watch => {
-            let initial_org_files = build_files(&config, org, tera)?;
+            let initial_org_files = build_files(&config, &source, org, tera)?;
 
             let (_ws_thread, ws_tx) = hotreloading::init_websockets();
 
@@ -97,7 +100,7 @@ fn main() -> Result<()> {
                         let config = Config::new(fs, args, &org)?;
                         let tera = make_tera(&config)?;
 
-                        build_files(&config, org, tera)
+                        build_files(&config, &source, org, tera)
                     }
                     match cycle(&fs, &a) {
                         Err(err) => println!("Error occurred: {err}"),
@@ -126,8 +129,10 @@ fn main() -> Result<()> {
 
             std::thread::spawn(move || {
                 let root = args.root_folder();
-                let mut watched: HashSet<PathBuf> =
-                    initial_org_files.into_iter().map(|p| root.join(p)).collect();
+                let mut watched: HashSet<PathBuf> = initial_org_files
+                    .into_iter()
+                    .map(|p| root.join(p))
+                    .collect();
                 while let Ok(new_paths) = path_rx.recv() {
                     for path in new_paths {
                         let abs = root.join(&path);
@@ -151,13 +156,19 @@ fn main() -> Result<()> {
         SorgMode::Folders { generate_gitignore } => {
             generate_folders(config.static_path, org, generate_gitignore)?
         }
+        SorgMode::Snapshot { url, force } => snapshot::run(&config.static_folder, &url, force)?,
     }
 
     Ok(())
 }
 
-fn build_files(config: &Config, org: Org<'_>, mut tera: Tera) -> Result<Vec<std::path::PathBuf>> {
-    let macros = Macros::parse(&org)?;
+fn build_files(
+    config: &Config,
+    source: &str,
+    org: Org<'_>,
+    mut tera: Tera,
+) -> Result<Vec<std::path::PathBuf>> {
+    let macros = Macros::parse(source, config.root_path.clone())?;
 
     let tree = Page::parse_index(
         &org,

@@ -1,8 +1,8 @@
 use std::{collections::HashMap, fmt::Write};
 
 use color_eyre::{eyre::bail, Result};
-use orgize::{Element, Org};
-use tera::Tera;
+use tera::{Tera, Value};
+use vfs::VfsPath;
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct Macro {
@@ -20,7 +20,8 @@ impl Macro {
             out.write_str(arg)?;
         }
         out.write_str(") %}")?;
-        out.write_str(&self.definition)?;
+        // inside the shared definitions file, other macros are reached through `self::`
+        out.write_str(&self.definition.replace("macros::", "self::"))?;
         out.write_str("{% endmacro ")?;
         out.write_str(&self.label)?;
         out.write_str(" %}")?;
@@ -36,51 +37,48 @@ pub struct Macros {
 }
 
 impl Macros {
-    pub fn parse<'a>(org: &'a Org<'a>) -> Result<Self> {
+    /// Reads `#+begin_macro name args...` blocks from the org source. The source is scanned
+    /// directly, so org markup like `=verbatim=` doesn't mangle the definitions.
+    /// `root` is the folder paths given to `load_json` are relative to.
+    pub fn parse(source: &str, root: VfsPath) -> Result<Self> {
         let mut macros = HashMap::default();
-        let mut in_macro: Option<Macro> = None;
+        let mut in_macro: Option<(Macro, Vec<&str>)> = None;
 
-        for ev in org.iter() {
-            match ev {
-                orgize::Event::Start(element) => match element {
-                    Element::SpecialBlock(block) => {
-                        if let Some(parameters) = &block.parameters {
-                            let mut parameters = parameters.split_whitespace();
-
-                            let Some(label) = parameters.next() else {
-                                continue;
-                            };
-
-                            in_macro = Some(Macro {
-                                label: label.to_string(),
-                                arguments: parameters.map(ToString::to_string).collect(),
-                                definition: "".to_string(),
-                            });
-                        }
-                    }
-                    Element::Text { value } if in_macro.is_some() => {
-                        if let Some(r#macro) = &mut in_macro {
-                            r#macro.definition.push_str(value);
-                        }
-                    }
-
-                    _ => {}
-                },
-                orgize::Event::End(element) => {
-                    if let Element::SpecialBlock(_) = element {
-                        if let Some(r#macro) = in_macro.take() {
-                            macros.insert(r#macro.label.clone(), r#macro);
-                        }
-                    }
+        for line in source.lines() {
+            let directive = line.trim_start().to_ascii_lowercase();
+            if let Some((r#macro, lines)) = &mut in_macro {
+                if directive.trim_end() == "#+end_macro" {
+                    r#macro.definition = lines.join("\n");
+                    let (r#macro, _) = in_macro.take().unwrap();
+                    macros.insert(r#macro.label.clone(), r#macro);
+                } else {
+                    lines.push(line);
+                }
+            } else if directive.starts_with("#+begin_macro ") {
+                let mut parameters = line.trim_start()["#+begin_macro ".len()..].split_whitespace();
+                if let Some(label) = parameters.next() {
+                    in_macro = Some((
+                        Macro {
+                            label: label.to_string(),
+                            arguments: parameters.map(ToString::to_string).collect(),
+                            definition: String::new(),
+                        },
+                        vec![],
+                    ));
                 }
             }
         }
 
-        Self::from_macros(macros)
+        if let Some((r#macro, _)) = in_macro {
+            bail!("macro {} is missing its #+end_macro", r#macro.label);
+        }
+
+        Self::from_macros(macros, root)
     }
 
-    pub fn from_macros(macros: HashMap<String, Macro>) -> Result<Self> {
+    pub fn from_macros(macros: HashMap<String, Macro>, root: VfsPath) -> Result<Self> {
         let mut tera = Tera::default();
+        tera.register_function("load_json", make_load_json(root));
 
         // there's no register_macro function, so we need to make a template that contains all the macro definitions
         // we can then import this template in all the actual templates
@@ -107,6 +105,22 @@ impl Macros {
             definition,
             tera: &self.tera,
         })
+    }
+}
+
+/// `load_json(path="static/data.json")` reads and parses a json file relative to the site root
+fn make_load_json(root: VfsPath) -> impl tera::Function {
+    move |args: &HashMap<String, Value>| -> tera::Result<Value> {
+        let path = args
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or("load_json needs a `path` argument")?;
+        let contents = root
+            .join(path)
+            .and_then(|p| p.read_to_string())
+            .map_err(|e| format!("load_json couldn't read {path}: {e}"))?;
+        serde_json::from_str(&contents)
+            .map_err(|e| format!("load_json couldn't parse {path}: {e}").into())
     }
 }
 
@@ -143,6 +157,11 @@ impl<'a> MacroProcessor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vfs::MemoryFS;
+
+    fn root() -> VfsPath {
+        MemoryFS::new().into()
+    }
 
     #[test]
     fn can_parse_macro_definition() {
@@ -150,9 +169,7 @@ mod tests {
 hello {{ name }} {{ surname }}
 #+END_MACRO";
 
-        let org = Org::parse(source);
-
-        let macros = Macros::parse(&org).unwrap();
+        let macros = Macros::parse(source, root()).unwrap();
 
         assert_eq!(
             macros.macros.get("test").cloned(),
@@ -171,9 +188,7 @@ hello {{ name }} {{ surname }}
 this is a second line
 #+END_MACRO";
 
-        let org = Org::parse(source);
-
-        let macros = Macros::parse(&org).unwrap();
+        let macros = Macros::parse(source, root()).unwrap();
 
         assert_eq!(
             macros.macros.get("test").cloned(),
@@ -182,6 +197,21 @@ this is a second line
                 arguments: vec!["name".to_string(), "surname".to_string()],
                 definition: "hello {{ name }} {{ surname }}\nthis is a second line".to_string()
             })
+        );
+    }
+
+    #[test]
+    fn org_markup_in_macro_is_kept() {
+        let source = "* macros
+#+begin_macro test kind
+{% if kind == \"a\" %}=a= /b/ *c*{% elif kind == \"b\" %}b{% endif %}
+#+end_macro";
+
+        let macros = Macros::parse(source, root()).unwrap();
+
+        assert_eq!(
+            "=a= /b/ *c*",
+            macros.get("test").unwrap().process("a").unwrap()
         );
     }
 
@@ -209,7 +239,8 @@ this is a second line
             definition: "hello {{ arg1 }} hey {{ arg2 }}".to_string(),
         };
 
-        let macros = Macros::from_macros([("test".to_string(), m)].into_iter().collect()).unwrap();
+        let macros =
+            Macros::from_macros([("test".to_string(), m)].into_iter().collect(), root()).unwrap();
 
         assert_eq!(
             "hello name1 hey name2",
@@ -225,7 +256,8 @@ this is a second line
             definition: "hello {{ arg1 }} hey {{ arg2 }}".to_string(),
         };
 
-        let macros = Macros::from_macros([("test".to_string(), m)].into_iter().collect()).unwrap();
+        let macros =
+            Macros::from_macros([("test".to_string(), m)].into_iter().collect(), root()).unwrap();
 
         assert!(macros
             .get("test")
@@ -254,6 +286,7 @@ this is a second line
             ]
             .into_iter()
             .collect(),
+            root(),
         )
         .unwrap();
 
@@ -261,5 +294,65 @@ this is a second line
             "hello my name is annie",
             macros.get("macro1").unwrap().process("annie").unwrap()
         );
+    }
+
+    #[test]
+    fn nested_macro_calls() {
+        let outer = Macro {
+            label: "outer".to_string(),
+            arguments: vec!["name".to_string()],
+            definition: "[{{ macros::middle(name=name) }}]".to_string(),
+        };
+        let middle = Macro {
+            label: "middle".to_string(),
+            arguments: vec!["name".to_string()],
+            definition: "({{ macros::inner(name=name) }})".to_string(),
+        };
+        let inner = Macro {
+            label: "inner".to_string(),
+            arguments: vec!["name".to_string()],
+            definition: "{{ name }}".to_string(),
+        };
+
+        let macros = Macros::from_macros(
+            [outer, middle, inner]
+                .into_iter()
+                .map(|m| (m.label.clone(), m))
+                .collect(),
+            root(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            "[(annie)]",
+            macros.get("outer").unwrap().process("annie").unwrap()
+        );
+    }
+
+    #[test]
+    fn load_json() {
+        let root = root();
+        root.join("data").unwrap().create_dir().unwrap();
+        root.join("data/annie.json")
+            .unwrap()
+            .create_file()
+            .unwrap()
+            .write_all(br#"{"name": "annie", "pets": ["cat"]}"#)
+            .unwrap();
+
+        let m = Macro {
+            label: "person".to_string(),
+            arguments: vec!["id".to_string()],
+            definition: r#"{% set p = load_json(path="data/" ~ id ~ ".json") %}{{ p.name }} has a {{ p.pets.0 }}"#
+                .to_string(),
+        };
+        let macros =
+            Macros::from_macros([("person".to_string(), m)].into_iter().collect(), root).unwrap();
+
+        assert_eq!(
+            "annie has a cat",
+            macros.get("person").unwrap().process("annie").unwrap()
+        );
+        assert!(macros.get("person").unwrap().process("nobody").is_err());
     }
 }

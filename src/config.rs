@@ -15,6 +15,7 @@ pub struct Config {
     pub templates_folder: PathBuf,
 
     // vfs
+    pub root_path: VfsPath,
     pub build_path: VfsPath,
     pub static_path: VfsPath,
     pub templates_path: VfsPath,
@@ -41,6 +42,7 @@ impl Default for Config {
             static_folder: Default::default(),
             templates_folder: Default::default(),
 
+            root_path: VfsPath::new(MemoryFS::new()),
             build_path: VfsPath::new(MemoryFS::new()),
             static_path: VfsPath::new(MemoryFS::new()),
             templates_path: VfsPath::new(MemoryFS::new()),
@@ -121,6 +123,7 @@ impl Config {
             build_folder,
             static_folder,
 
+            root_path: fs.clone(),
             build_path: build_path.clone(),
             static_path: static_path.clone(),
             templates_path: templates_path.clone(),

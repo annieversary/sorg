@@ -25,6 +25,12 @@ pub enum SorgMode {
         /// `.gitignore` files will only be created if they don't already exist
         generate_gitignore: bool,
     },
+    /// Save a tweet or bluesky post and its media into `static/posts/`
+    Snapshot {
+        url: String,
+        /// Refetch posts that were already saved
+        force: bool,
+    },
 }
 
 impl SorgMode {
@@ -53,6 +59,17 @@ impl Args {
         let verbose = argv.contains_key("v") || argv.contains_key("verbose");
 
         let (mode, path) = match &args[..] {
+            [mode, url, rest @ ..] if mode == "snapshot" && rest.len() <= 1 => (
+                SorgMode::Snapshot {
+                    url: url.clone(),
+                    force: argv.contains_key("force"),
+                },
+                rest.first()
+                    .map_or_else(|| "./blog.org".into(), PathBuf::from),
+            ),
+            [mode] if mode == "snapshot" => {
+                return Err(eyre!("Usage: sorg snapshot <url> [file.org] [--force]"))
+            }
             [] => (SorgMode::Run, PathBuf::from("./blog.org")),
             [arg] => match SorgMode::try_from(arg.as_str(), &argv) {
                 Ok(mode) => (mode, "./blog.org".into()),
@@ -136,6 +153,33 @@ mod tests {
             Args {
                 mode: SorgMode::Folders {
                     generate_gitignore: true
+                },
+                path: PathBuf::from("hey.org"),
+                verbose: false,
+            },
+        );
+
+        test!(
+            ["snapshot", "https://x.com/a/status/1", "--force"],
+            Args {
+                mode: SorgMode::Snapshot {
+                    url: "https://x.com/a/status/1".to_string(),
+                    force: true,
+                },
+                path: PathBuf::from("./blog.org"),
+                verbose: false,
+            },
+        );
+        test!(
+            [
+                "snapshot",
+                "https://bsky.app/profile/a.b/post/xyz",
+                "hey.org"
+            ],
+            Args {
+                mode: SorgMode::Snapshot {
+                    url: "https://bsky.app/profile/a.b/post/xyz".to_string(),
+                    force: false,
                 },
                 path: PathBuf::from("hey.org"),
                 verbose: false,
