@@ -1,6 +1,9 @@
 use std::{collections::HashMap, fs::File, io::Read, path::Path, rc::Rc};
 
-use color_eyre::{eyre::WrapErr, Result};
+use color_eyre::{
+    eyre::{eyre, WrapErr},
+    Result,
+};
 use orgize::{Headline, Org};
 use serde_derive::Serialize;
 use tera::Context;
@@ -23,9 +26,9 @@ impl Page<'_> {
     ) -> Result<Context> {
         let mut context = match &self.page {
             PageEnum::Index { children } => {
-                get_index_context(&self.headline, org, children, macros, config)
+                get_index_context(&self.headline, org, children, macros, config)?
             }
-            PageEnum::Post => get_post_context(&self.headline, org, macros, config),
+            PageEnum::Post => get_post_context(&self.headline, org, macros, config)?,
             PageEnum::OrgFile { path } => {
                 get_org_file_context(&self.headline, org, path, macros, config)?
             }
@@ -63,7 +66,7 @@ fn get_index_context(
     children: &HashMap<String, Page>,
     macros: Rc<Macros>,
     config: &Config,
-) -> Context {
+) -> Result<Context> {
     let mut pages = children
         .iter()
         .map(|(slug, page)| PageLink {
@@ -91,7 +94,7 @@ fn get_index_context(
             in_headline: false,
             in_page_title: false,
         },
-    );
+    )?;
 
     let mut context = Context::new();
     context.insert("content", &html);
@@ -101,7 +104,7 @@ fn get_index_context(
     context.insert("word_count", &word_count);
     context.insert("reading_time", &(word_count / 180).max(1));
 
-    context
+    Ok(context)
 }
 
 /// generates the context for a blog post
@@ -112,7 +115,7 @@ fn get_post_context(
     org: &Org<'_>,
     macros: Rc<Macros>,
     config: &Config,
-) -> Context {
+) -> Result<Context> {
     let sections = headline
         .children(org)
         .map(|h| h.title(org).raw.clone())
@@ -131,7 +134,7 @@ fn get_post_context(
         },
         in_page_title: false,
     };
-    let html = write_html(headline, org, handler);
+    let html = write_html(headline, org, handler)?;
 
     context.insert("content", &html);
     context.insert("sections", &sections);
@@ -143,7 +146,7 @@ fn get_post_context(
     let footnotes = get_footnotes(org, headline);
     context.insert("footnotes", &footnotes);
 
-    context
+    Ok(context)
 }
 
 fn get_org_file_context(
@@ -169,7 +172,9 @@ fn get_org_file_context(
 
     let new_org = Org::parse(&src);
     let doc = new_org.document();
-    let first = doc.first_child(&new_org).unwrap();
+    let first = doc
+        .first_child(&new_org)
+        .ok_or_else(|| eyre!("'{}' has no headings", file.display()))?;
 
     let sections = first
         .children(&new_org)
@@ -190,7 +195,7 @@ fn get_org_file_context(
             },
             in_page_title: false,
         },
-    );
+    )?;
 
     context.insert("content", &html);
     context.insert("sections", &sections);

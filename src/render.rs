@@ -26,6 +26,7 @@ use tera::{Context, Tera};
 use vfs::VfsPath;
 
 use crate::{
+    hotreloading::PageReload,
     macros::Macros,
     page::{Page, PageEnum},
     tera::get_template,
@@ -40,7 +41,7 @@ impl<'a> Page<'a> {
         config: &Config,
         org: &Org,
         macros: Rc<Macros>,
-        hotreloading: bool,
+        hotreloading: Option<PageReload>,
     ) -> Result<tera::Context> {
         let out_path = if self.info.slug == "index" {
             out
@@ -95,12 +96,12 @@ pub fn render_template(
     template: &str,
     context: &Context,
     out_path: VfsPath,
-    hotreloading: bool,
+    hotreloading: Option<PageReload>,
 ) -> Result<String> {
     let mut content = tera.render(template, context)?;
 
-    if hotreloading {
-        content.push_str("<script>(() => { const socket = new WebSocket('ws://localhost:2794'); socket.addEventListener('message', () => {location.reload();}); })();</script>",);
+    if let Some(page_reload) = hotreloading {
+        content.push_str(&page_reload.script());
     }
 
     out_path.create_dir_all()?;
@@ -116,7 +117,7 @@ pub fn write_html(
     headline: &Headline,
     org: &Org<'_>,
     mut handler: impl HtmlHandler<Report>,
-) -> String {
+) -> Result<String> {
     let it = headline
         .headline_node()
         .traverse(org.arena())
@@ -129,16 +130,12 @@ pub fn write_html(
 
     for event in it {
         match event {
-            Event::Start(element) => handler
-                .start(&mut w, element)
-                .expect("failed to write to html"),
-            Event::End(element) => handler
-                .end(&mut w, element)
-                .expect("failed to write to html"),
+            Event::Start(element) => handler.start(&mut w, element)?,
+            Event::End(element) => handler.end(&mut w, element)?,
         }
     }
 
-    String::from_utf8(w).expect("org file should contain valid utf8")
+    Ok(String::from_utf8(w)?)
 }
 
 static SYNTECT: OnceLock<(SyntaxSet, BTreeMap<String, Theme>)> = OnceLock::new();

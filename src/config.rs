@@ -4,7 +4,7 @@ use color_eyre::{eyre::ContextCompat, Result};
 use orgize::Org;
 use vfs::{MemoryFS, VfsPath};
 
-use crate::args::Args;
+use crate::{args::Args, hotreloading::PageReload};
 
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
@@ -22,7 +22,8 @@ pub struct Config {
 
     pub verbose: bool,
     pub release: bool,
-    pub hotreloading: bool,
+    /// Set when pages should reload themselves after a rebuild
+    pub hotreloading: Option<PageReload>,
 
     pub preamble: HashMap<String, String>,
     pub url: String,
@@ -49,7 +50,7 @@ impl Default for Config {
 
             verbose: false,
             release: false,
-            hotreloading: false,
+            hotreloading: None,
 
             preamble: Default::default(),
             url: Default::default(),
@@ -81,8 +82,7 @@ impl Config {
                 .get("url")
                 .context("Keyword 'url' was not provided")?
         } else {
-            // TODO this will break if this port is already in use and we end up using a different one
-            // we should probably start the server before rendering, so we can know what port we are using
+            // replaced with the actual address when there's a server
             "http://localhost:1024"
         };
 
@@ -130,7 +130,7 @@ impl Config {
 
             verbose: args.verbose,
             release: args.is_release(),
-            hotreloading: args.is_hotreloading(),
+            hotreloading: None,
 
             preamble: preamble
                 .iter()

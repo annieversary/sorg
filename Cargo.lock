@@ -1475,7 +1475,6 @@ dependencies = [
  "argmap",
  "chrono",
  "color-eyre",
- "crossbeam-channel",
  "file-serve",
  "filetime",
  "notify-debouncer-mini",

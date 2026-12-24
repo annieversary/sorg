@@ -1,4 +1,8 @@
-use std::{collections::HashMap, fmt::Write};
+use std::{
+    collections::HashMap,
+    fmt::Write,
+    sync::{Arc, Mutex},
+};
 
 use color_eyre::{eyre::bail, Result};
 use tera::{Tera, Value};
@@ -34,7 +38,11 @@ impl Macro {
 pub struct Macros {
     macros: HashMap<String, Macro>,
     tera: Tera,
+    loaded_files: LoadedFiles,
 }
+
+/// Paths given to `load_json`, relative to the site root
+type LoadedFiles = Arc<Mutex<Vec<String>>>;
 
 impl Macros {
     /// Reads `#+begin_macro name args...` blocks from the org source. The source is scanned
@@ -78,7 +86,8 @@ impl Macros {
 
     pub fn from_macros(macros: HashMap<String, Macro>, root: VfsPath) -> Result<Self> {
         let mut tera = Tera::default();
-        tera.register_function("load_json", make_load_json(root));
+        let loaded_files = LoadedFiles::default();
+        tera.register_function("load_json", make_load_json(root, loaded_files.clone()));
 
         // there's no register_macro function, so we need to make a template that contains all the macro definitions
         // we can then import this template in all the actual templates
@@ -97,7 +106,16 @@ impl Macros {
 
         tera.build_inheritance_chains()?;
 
-        Ok(Self { macros, tera })
+        Ok(Self {
+            macros,
+            tera,
+            loaded_files,
+        })
+    }
+
+    /// Every path `load_json` was called with so far, including ones that failed to load
+    pub fn loaded_files(&self) -> Vec<String> {
+        self.loaded_files.lock().unwrap().clone()
     }
 
     pub fn get<'a>(&'a self, name: &'_ str) -> Option<MacroProcessor<'a>> {
@@ -109,12 +127,13 @@ impl Macros {
 }
 
 /// `load_json(path="static/data.json")` reads and parses a json file relative to the site root
-fn make_load_json(root: VfsPath) -> impl tera::Function {
+fn make_load_json(root: VfsPath, loaded_files: LoadedFiles) -> impl tera::Function {
     move |args: &HashMap<String, Value>| -> tera::Result<Value> {
         let path = args
             .get("path")
             .and_then(Value::as_str)
             .ok_or("load_json needs a `path` argument")?;
+        loaded_files.lock().unwrap().push(path.to_string());
         let contents = root
             .join(path)
             .and_then(|p| p.read_to_string())
@@ -354,5 +373,9 @@ this is a second line
             macros.get("person").unwrap().process("annie").unwrap()
         );
         assert!(macros.get("person").unwrap().process("nobody").is_err());
+        assert_eq!(
+            vec!["data/annie.json", "data/nobody.json"],
+            macros.loaded_files()
+        );
     }
 }

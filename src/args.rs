@@ -102,10 +102,6 @@ impl Args {
     pub fn is_release(&self) -> bool {
         self.mode == SorgMode::Run
     }
-
-    pub fn is_hotreloading(&self) -> bool {
-        self.mode == SorgMode::Watch
-    }
 }
 
 #[cfg(test)]
